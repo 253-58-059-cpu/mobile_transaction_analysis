@@ -1,95 +1,50 @@
-
-import streamlit as st
-import pandas as pd
-import numpy as np
-import plotly.express as px
-import plotly.graph_objects as go
-
-import zipfile
 import io
-import os
+import zipfile
 
-# ==========================================
-# PAGE CONFIGURATION
-# ==========================================
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import streamlit as st
 
+
+# =========================================================
+# PAGE CONFIG
+# =========================================================
 st.set_page_config(
-    page_title="Pakistan Ecommerce Analytics",
+    page_title="Pakistan E-Commerce Analytics",
     page_icon="📊",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
 )
 
-# ==========================================
-# CUSTOM CSS
-# ==========================================
-
-st.markdown("""
-<style>
-    .main {
-        background-color: #f8fafc;
-    }
-
-    [data-testid="stMetric"] {
-        background-color: white;
-        padding: 18px;
-        border-radius: 12px;
-        border: 1px solid #e2e8f0;
-    }
-
-    h1, h2, h3 {
-        color: #172554;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-# ==========================================
-# HEADER
-# ==========================================
-
 st.title("📊 Pakistan E-Commerce Analytics Dashboard")
+st.caption(
+    "Explore sales, customers, products, payment methods, and order behavior."
+)
 
-st.markdown("""
-An interactive analytics dashboard for exploring
-sales performance, customers, products, payments,
-and order behavior.
-""")
 
-st.divider()
-
-# ==========================================
+# =========================================================
 # DATA LOADING
-# ==========================================
-
+# =========================================================
 @st.cache_data(show_spinner="Loading dataset...")
-def load_data(file_bytes, file_name):
-
+def load_data(file_bytes: bytes, file_name: str) -> pd.DataFrame:
+    """Load a CSV file or the first CSV contained in a ZIP archive."""
     if file_name.lower().endswith(".zip"):
-
-        with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
-
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as archive:
             csv_files = [
-                f for f in z.namelist()
-                if f.lower().endswith(".csv")
+                name for name in archive.namelist()
+                if name.lower().endswith(".csv")
             ]
-
             if not csv_files:
-                raise ValueError("No CSV found in ZIP file.")
+                raise ValueError("The ZIP archive does not contain a CSV file.")
 
-            data = pd.read_csv(
-                z.open(csv_files[0]),
-                low_memory=False
-            )
-
+            with archive.open(csv_files[0]) as csv_file:
+                data = pd.read_csv(csv_file, low_memory=False)
     else:
-
-        data = pd.read_csv(
-            io.BytesIO(file_bytes),
-            low_memory=False
-        )
+        data = pd.read_csv(io.BytesIO(file_bytes), low_memory=False)
 
     data.columns = (
-        data.columns
+        data.columns.astype(str)
         .str.strip()
         .str.lower()
         .str.replace(" ", "_", regex=False)
@@ -98,613 +53,437 @@ def load_data(file_bytes, file_name):
 
     return data
 
-# Automatically load local dataset if present.
-# Otherwise, allow the user to upload it.
+
+def first_existing_column(data: pd.DataFrame, candidates: list[str]):
+    """Return the first candidate column present in the dataframe."""
+    return next((col for col in candidates if col in data.columns), None)
+
 
 uploaded_file = st.sidebar.file_uploader(
-    "Upload Ecommerce Dataset (CSV or ZIP)",
-    type=["csv", "zip"]
+    "Upload dataset (CSV or ZIP)",
+    type=["csv", "zip"],
 )
 
 if uploaded_file is not None:
-
-    df = load_data(
-        uploaded_file.getvalue(),
-        uploaded_file.name
-    )
-
-elif os.path.exists("ecommerce_cleaned.csv"):
-
-    with open("ecommerce_cleaned.csv", "rb") as f:
-        df = load_data(
-            f.read(),
-            "ecommerce_cleaned.csv"
-        )
-
+    try:
+        df = load_data(uploaded_file.getvalue(), uploaded_file.name)
+    except Exception as exc:
+        st.error(f"Could not read the uploaded dataset: {exc}")
+        st.stop()
 else:
-
     st.info(
-        "Please upload your ecommerce CSV or ZIP dataset "
-        "using the sidebar to start exploring."
+        "Upload your Pakistan e-commerce CSV or ZIP dataset using the "
+        "file uploader in the sidebar."
     )
-
     st.stop()
 
-# ==========================================
-# BASIC DATA PREPARATION
-# ==========================================
+if df.empty:
+    st.error("The uploaded dataset is empty.")
+    st.stop()
 
-if "created_at" in df.columns:
+# Convert known date columns when present.
+date_col = first_existing_column(
+    df, ["created_at", "order_date", "date", "working_date"]
+)
+if date_col:
+    df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
 
-    df["created_at"] = pd.to_datetime(
-        df["created_at"],
-        errors="coerce"
-    )
+# Convert common numeric fields when present.
+for col in [
+    "grand_total", "price", "qty_ordered", "discount_amount",
+    "customer_id", "item_id"
+]:
+    if col in df.columns:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
-if "grand_total" in df.columns:
+revenue_col = first_existing_column(
+    df, ["grand_total", "calculated_sales"]
+)
+order_id_col = first_existing_column(
+    df, ["increment_id", "order_id"]
+)
+customer_id_col = first_existing_column(df, ["customer_id"])
+quantity_col = first_existing_column(df, ["qty_ordered"])
+category_col = first_existing_column(
+    df, ["category_name_1", "category", "category_name"]
+)
+payment_col = first_existing_column(
+    df, ["payment_method", "payment_type"]
+)
+status_col = first_existing_column(df, ["status", "order_status"])
+sku_col = first_existing_column(df, ["sku"])
 
-    df["grand_total"] = pd.to_numeric(
-        df["grand_total"],
-        errors="coerce"
-    )
-
-if "qty_ordered" in df.columns:
-
-    df["qty_ordered"] = pd.to_numeric(
-        df["qty_ordered"],
-        errors="coerce"
-    )
-
-if "price" in df.columns:
-
-    df["price"] = pd.to_numeric(
-        df["price"],
-        errors="coerce"
-    )
-
-# ==========================================
+# =========================================================
 # SIDEBAR FILTERS
-# ==========================================
-
+# =========================================================
 st.sidebar.header("🔎 Dashboard Filters")
-
 filtered_df = df.copy()
 
-# Date filter
+if date_col and filtered_df[date_col].notna().any():
+    valid_dates = filtered_df[date_col].dropna()
+    min_date = valid_dates.min().date()
+    max_date = valid_dates.max().date()
 
-if (
-    "created_at" in filtered_df.columns
-    and filtered_df["created_at"].notna().any()
-):
-
-    min_date = filtered_df["created_at"].min().date()
-    max_date = filtered_df["created_at"].max().date()
-
-    date_range = st.sidebar.date_input(
-        "Select Date Range",
+    selected_dates = st.sidebar.date_input(
+        "Order date range",
         value=(min_date, max_date),
         min_value=min_date,
-        max_value=max_date
+        max_value=max_date,
     )
 
-    if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
-
-        start_date, end_date = date_range
-
+    if isinstance(selected_dates, (tuple, list)) and len(selected_dates) == 2:
+        start_date, end_date = selected_dates
         filtered_df = filtered_df[
-            filtered_df["created_at"].dt.date.between(
-                start_date, end_date
-            )
+            filtered_df[date_col].dt.date.between(start_date, end_date)
         ]
 
-# Categorical filters
-
-filter_columns = [
-    "status",
-    "payment_method",
-    "category_name_1",
-    "bi_status"
-]
-
-for col in filter_columns:
-
-    if col in filtered_df.columns:
-
-        values = sorted(
-            filtered_df[col]
-            .dropna()
-            .astype(str)
-            .unique()
-            .tolist()
+for col in [status_col, payment_col, category_col]:
+    if col:
+        options = sorted(filtered_df[col].dropna().astype(str).unique().tolist())
+        selected = st.sidebar.multiselect(
+            f"Filter: {col.replace('_', ' ').title()}",
+            options=options,
         )
-
-        selected_values = st.sidebar.multiselect(
-            f"Filter by {col.replace('_', ' ').title()}",
-            options=values,
-            default=[]
-        )
-
-        if selected_values:
-
+        if selected:
             filtered_df = filtered_df[
-                filtered_df[col].astype(str).isin(selected_values)
+                filtered_df[col].astype(str).isin(selected)
             ]
 
-# ==========================================
-# KPI CALCULATIONS
-# ==========================================
+if filtered_df.empty:
+    st.warning("No records match the selected filters.")
+    st.stop()
 
-revenue_col = (
-    "grand_total"
-    if "grand_total" in filtered_df.columns
-    else "calculated_sales"
-    if "calculated_sales" in filtered_df.columns
-    else None
-)
+# =========================================================
+# ORDER-LEVEL DATA
+# =========================================================
+# If grand_total is repeated on every item row, count it once per order.
+if order_id_col and revenue_col == "grand_total":
+    order_level_df = filtered_df.drop_duplicates(subset=[order_id_col]).copy()
+else:
+    order_level_df = filtered_df.copy()
 
 if revenue_col:
-
-    total_revenue = filtered_df[revenue_col].sum()
-
-    average_order_value = filtered_df[revenue_col].mean()
-
+    total_revenue = (
+        order_level_df[revenue_col].fillna(0).sum()
+        if revenue_col in order_level_df.columns else 0
+    )
+    average_order_value = (
+        order_level_df[revenue_col].mean()
+        if order_level_df[revenue_col].notna().any() else 0
+    )
 else:
-
     total_revenue = 0
     average_order_value = 0
 
-if "increment_id" in filtered_df.columns:
+total_orders = (
+    filtered_df[order_id_col].nunique()
+    if order_id_col else len(filtered_df)
+)
+total_customers = (
+    filtered_df[customer_id_col].nunique()
+    if customer_id_col else 0
+)
+total_quantity = (
+    filtered_df[quantity_col].fillna(0).sum()
+    if quantity_col else 0
+)
 
-    total_orders = filtered_df["increment_id"].nunique()
-
-elif "item_id" in filtered_df.columns:
-
-    total_orders = len(filtered_df)
-
-else:
-
-    total_orders = len(filtered_df)
-
-if "customer_id" in filtered_df.columns:
-
-    total_customers = filtered_df["customer_id"].nunique()
-
-else:
-
-    total_customers = 0
-
-if "qty_ordered" in filtered_df.columns:
-
-    total_quantity = filtered_df["qty_ordered"].sum()
-
-else:
-
-    total_quantity = 0
-
-# ==========================================
-# KPI DISPLAY
-# ==========================================
-
+# =========================================================
+# KPI CARDS
+# =========================================================
 st.subheader("📌 Business Performance Overview")
+k1, k2, k3, k4, k5 = st.columns(5)
 
-col1, col2, col3, col4, col5 = st.columns(5)
-
-col1.metric(
-    "Total Revenue",
-    f"{total_revenue:,.0f}"
-)
-
-col2.metric(
-    "Total Orders",
-    f"{total_orders:,}"
-)
-
-col3.metric(
-    "Total Customers",
-    f"{total_customers:,}"
-)
-
-col4.metric(
-    "Average Transaction",
-    f"{average_order_value:,.0f}"
-)
-
-col5.metric(
-    "Quantity Sold",
-    f"{total_quantity:,.0f}"
-)
+k1.metric("Total Revenue", f"{total_revenue:,.2f}")
+k2.metric("Total Orders", f"{total_orders:,.0f}")
+k3.metric("Total Customers", f"{total_customers:,.0f}")
+k4.metric("Average Order Value", f"{average_order_value:,.2f}")
+k5.metric("Quantity Ordered", f"{total_quantity:,.0f}")
 
 st.divider()
 
-# ==========================================
-# TABS
-# ==========================================
+# =========================================================
+# DASHBOARD TABS
+# =========================================================
+sales_tab, customer_tab, product_tab, payment_tab, data_tab = st.tabs(
+    [
+        "📈 Sales Analysis",
+        "👥 Customer Analysis",
+        "🛍️ Product Analysis",
+        "💳 Payment Analysis",
+        "📋 Dataset Explorer",
+    ]
+)
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "📈 Sales Analysis",
-    "👥 Customer Analysis",
-    "🛍️ Product Analysis",
-    "💳 Payment Analysis",
-    "📋 Dataset Explorer"
-])
-
-# ==========================================
-# TAB 1: SALES ANALYSIS
-# ==========================================
-
-with tab1:
-
+# ------------------------- SALES -------------------------
+with sales_tab:
     st.subheader("Sales Performance")
 
     if revenue_col:
+        left, right = st.columns(2)
 
-        col1, col2 = st.columns(2)
-
-        with col1:
-
-            if "created_at" in filtered_df.columns:
-
-                trend_df = filtered_df.dropna(
-                    subset=["created_at"]
-                ).copy()
-
-                trend_df["month"] = (
-                    trend_df["created_at"]
-                    .dt.to_period("M")
-                    .astype(str)
+        with left:
+            if date_col and filtered_df[date_col].notna().any():
+                trend_data = filtered_df.dropna(subset=[date_col]).copy()
+                trend_data["year_month"] = (
+                    trend_data[date_col].dt.to_period("M").astype(str)
                 )
 
-                trend = (
-                    trend_df.groupby("month")[revenue_col]
+                # Use order-level totals for overall revenue trend.
+                if order_id_col and revenue_col == "grand_total":
+                    trend_data = trend_data.drop_duplicates(
+                        subset=[order_id_col]
+                    )
+
+                monthly = (
+                    trend_data.groupby("year_month", as_index=False)[revenue_col]
                     .sum()
-                    .reset_index()
                 )
-
                 fig = px.line(
-                    trend,
-                    x="month",
+                    monthly,
+                    x="year_month",
                     y=revenue_col,
                     markers=True,
                     title="Monthly Revenue Trend",
-                    template="plotly_white"
+                    template="plotly_white",
                 )
+                st.plotly_chart(fig, use_container_width=True)
+            else:
+                st.info("A valid date column is needed for the monthly trend.")
 
-                st.plotly_chart(
-                    fig,
-                    use_container_width=True
+        with right:
+            plot_data = filtered_df[revenue_col].dropna()
+            if not plot_data.empty:
+                fig = px.histogram(
+                    x=plot_data,
+                    nbins=40,
+                    title="Transaction Amount Distribution",
+                    labels={"x": revenue_col},
+                    template="plotly_white",
                 )
+                st.plotly_chart(fig, use_container_width=True)
 
-        with col2:
-
-            fig = px.histogram(
-                filtered_df,
-                x=revenue_col,
-                nbins=40,
-                title="Revenue Distribution",
-                template="plotly_white"
-            )
-
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
-        if "status" in filtered_df.columns:
-
-            status_sales = (
-                filtered_df.groupby("status")[revenue_col]
+        if status_col:
+            status_data = filtered_df.copy()
+            if order_id_col and revenue_col == "grand_total":
+                status_data = status_data.drop_duplicates(
+                    subset=[order_id_col]
+                )
+            status_revenue = (
+                status_data.groupby(status_col, as_index=False)[revenue_col]
                 .sum()
-                .reset_index()
             )
-
             fig = px.bar(
-                status_sales,
-                x="status",
+                status_revenue,
+                x=status_col,
                 y=revenue_col,
-                color="status",
+                color=status_col,
                 title="Revenue by Order Status",
-                template="plotly_white"
+                template="plotly_white",
             )
-
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
+            st.plotly_chart(fig, use_container_width=True)
     else:
+        st.warning("No revenue column was found in this dataset.")
 
-        st.warning("No revenue column found.")
-
-# ==========================================
-# TAB 2: CUSTOMER ANALYSIS
-# ==========================================
-
-with tab2:
-
+# ----------------------- CUSTOMERS -----------------------
+with customer_tab:
     st.subheader("Customer Insights")
 
-    if "customer_id" in filtered_df.columns:
-
-        customer_df = (
-            filtered_df.groupby("customer_id")
+    if customer_id_col:
+        customer_summary = (
+            filtered_df.groupby(customer_id_col)
             .size()
-            .reset_index(name="orders")
+            .reset_index(name="transaction_rows")
         )
 
-        col1, col2 = st.columns(2)
+        left, right = st.columns(2)
 
-        with col1:
-
+        with left:
             fig = px.histogram(
-                customer_df,
-                x="orders",
+                customer_summary,
+                x="transaction_rows",
                 nbins=30,
                 title="Customer Purchase Frequency",
-                template="plotly_white"
+                template="plotly_white",
             )
+            st.plotly_chart(fig, use_container_width=True)
 
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
-        with col2:
-
-            customer_df["customer_type"] = np.where(
-                customer_df["orders"] > 1,
+        with right:
+            customer_summary["customer_type"] = np.where(
+                customer_summary["transaction_rows"] > 1,
                 "Returning",
-                "One-time"
+                "One-time",
             )
-
-            customer_type = (
-                customer_df["customer_type"]
+            type_summary = (
+                customer_summary["customer_type"]
                 .value_counts()
-                .reset_index()
+                .rename_axis("Customer Type")
+                .reset_index(name="Customers")
             )
-
-            customer_type.columns = [
-                "Customer Type",
-                "Customers"
-            ]
-
             fig = px.pie(
-                customer_type,
+                type_summary,
                 names="Customer Type",
                 values="Customers",
                 hole=0.45,
-                title="Customer Type Distribution"
+                title="Customer Type Distribution",
             )
+            st.plotly_chart(fig, use_container_width=True)
 
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
-        st.markdown("**Top 10 Customers by Purchase Frequency**")
-
+        st.markdown("**Top 10 Customers by Transaction Rows**")
         st.dataframe(
-            customer_df.sort_values(
-                "orders",
-                ascending=False
+            customer_summary.sort_values(
+                "transaction_rows", ascending=False
             ).head(10),
-            use_container_width=True
+            use_container_width=True,
         )
-
     else:
+        st.info("No customer ID column was found.")
 
-        st.warning("Customer ID column unavailable.")
-
-# ==========================================
-# TAB 3: PRODUCT ANALYSIS
-# ==========================================
-
-with tab3:
-
+# ------------------------ PRODUCTS ------------------------
+with product_tab:
     st.subheader("Product and Category Insights")
 
-    if "category_name_1" in filtered_df.columns:
-
-        if revenue_col:
-
-            category_df = (
-                filtered_df.groupby("category_name_1")[revenue_col]
-                .sum()
-                .reset_index()
-                .sort_values(revenue_col, ascending=False)
-            )
-
-            fig = px.bar(
-                category_df.head(20),
-                x="category_name_1",
-                y=revenue_col,
-                color=revenue_col,
-                title="Top Categories by Revenue",
-                template="plotly_white"
-            )
-
-            fig.update_layout(xaxis_tickangle=-45)
-
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
-        category_count = (
-            filtered_df["category_name_1"]
+    if category_col:
+        category_counts = (
+            filtered_df[category_col]
+            .fillna("Unknown")
             .value_counts()
             .head(20)
-            .reset_index()
+            .rename_axis("Category")
+            .reset_index(name="Records")
         )
-
-        category_count.columns = [
-            "Category",
-            "Records"
-        ]
-
-        fig = px.pie(
-            category_count,
-            names="Category",
-            values="Records",
-            title="Category Distribution"
+        fig = px.bar(
+            category_counts,
+            x="Category",
+            y="Records",
+            title="Top 20 Categories by Record Count",
+            template="plotly_white",
         )
+        fig.update_layout(xaxis_tickangle=-45)
+        st.plotly_chart(fig, use_container_width=True)
 
-        st.plotly_chart(
-            fig,
-            use_container_width=True
-        )
-
-    if "sku" in filtered_df.columns:
-
-        if "qty_ordered" in filtered_df.columns:
-
-            top_sku = (
-                filtered_df.groupby("sku")["qty_ordered"]
-                .sum()
-                .sort_values(ascending=False)
-                .head(10)
-                .reset_index()
+        if revenue_col:
+            category_revenue_data = filtered_df.copy()
+            if order_id_col and revenue_col == "grand_total":
+                st.caption(
+                    "Category revenue uses transaction rows because an order "
+                    "may contain items from multiple categories. Order totals "
+                    "should not be summed by category when repeated per item."
+                )
+            category_revenue = (
+                category_revenue_data.groupby(category_col, as_index=False)[
+                    revenue_col
+                ].sum()
+                .sort_values(revenue_col, ascending=False)
+                .head(20)
             )
-
             fig = px.bar(
-                top_sku,
-                x="sku",
-                y="qty_ordered",
-                title="Top 10 SKUs by Quantity Sold"
+                category_revenue,
+                x=category_col,
+                y=revenue_col,
+                title="Top Categories by Recorded Revenue",
+                template="plotly_white",
             )
+            fig.update_layout(xaxis_tickangle=-45)
+            st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info("No product category column was found.")
 
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
+    if sku_col and quantity_col:
+        top_skus = (
+            filtered_df.groupby(sku_col, as_index=False)[quantity_col]
+            .sum()
+            .sort_values(quantity_col, ascending=False)
+            .head(10)
+        )
+        fig = px.bar(
+            top_skus,
+            x=sku_col,
+            y=quantity_col,
+            title="Top 10 SKUs by Quantity Ordered",
+            template="plotly_white",
+        )
+        st.plotly_chart(fig, use_container_width=True)
 
-# ==========================================
-# TAB 4: PAYMENT ANALYSIS
-# ==========================================
-
-with tab4:
-
+# ------------------------ PAYMENTS ------------------------
+with payment_tab:
     st.subheader("Payment Insights")
 
-    if "payment_method" in filtered_df.columns:
-
-        payment_df = (
-            filtered_df["payment_method"]
+    if payment_col:
+        payment_counts = (
+            filtered_df[payment_col]
+            .fillna("Unknown")
             .value_counts()
-            .reset_index()
+            .rename_axis("Payment Method")
+            .reset_index(name="Transactions")
         )
 
-        payment_df.columns = [
-            "Payment Method",
-            "Transactions"
-        ]
+        left, right = st.columns(2)
 
-        col1, col2 = st.columns(2)
-
-        with col1:
-
+        with left:
             fig = px.pie(
-                payment_df,
+                payment_counts,
                 names="Payment Method",
                 values="Transactions",
                 hole=0.4,
-                title="Payment Method Distribution"
+                title="Payment Method Distribution",
             )
+            st.plotly_chart(fig, use_container_width=True)
 
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
-        with col2:
-
+        with right:
             fig = px.bar(
-                payment_df,
+                payment_counts,
                 x="Payment Method",
                 y="Transactions",
                 color="Payment Method",
-                title="Transactions by Payment Method"
+                title="Transactions by Payment Method",
             )
-
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
+            st.plotly_chart(fig, use_container_width=True)
 
         if revenue_col:
-
+            payment_revenue_data = filtered_df.copy()
+            if order_id_col and revenue_col == "grand_total":
+                payment_revenue_data = payment_revenue_data.drop_duplicates(
+                    subset=[order_id_col]
+                )
             payment_revenue = (
-                filtered_df.groupby("payment_method")[revenue_col]
-                .sum()
-                .reset_index()
-                .sort_values(revenue_col, ascending=False)
+                payment_revenue_data.groupby(payment_col, as_index=False)[
+                    revenue_col
+                ].sum()
             )
-
             fig = px.bar(
                 payment_revenue,
-                x="payment_method",
+                x=payment_col,
                 y=revenue_col,
-                title="Revenue by Payment Method"
+                title="Order Revenue by Payment Method",
+                template="plotly_white",
             )
-
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
+            st.plotly_chart(fig, use_container_width=True)
     else:
+        st.info("No payment method column was found.")
 
-        st.warning("Payment method column unavailable.")
-
-# ==========================================
-# TAB 5: DATASET EXPLORER
-# ==========================================
-
-with tab5:
-
-    st.subheader("Explore Filtered Dataset")
-
+# ---------------------- DATA EXPLORER ----------------------
+with data_tab:
+    st.subheader("Filtered Dataset")
     st.write(
-        f"Showing {len(filtered_df):,} records "
-        f"out of {len(df):,} original records."
+        f"Showing **{len(filtered_df):,}** rows from "
+        f"**{len(df):,}** total rows."
     )
+    st.dataframe(filtered_df.head(2000), use_container_width=True, height=450)
 
-    st.dataframe(
-        filtered_df.head(1000),
-        use_container_width=True,
-        height=450
-    )
-
-    csv = filtered_df.to_csv(index=False).encode("utf-8")
-
+    csv_bytes = filtered_df.to_csv(index=False).encode("utf-8")
     st.download_button(
-        label="⬇️ Download Filtered Dataset",
-        data=csv,
+        "⬇️ Download Filtered Dataset",
+        data=csv_bytes,
         file_name="filtered_ecommerce_data.csv",
-        mime="text/csv"
+        mime="text/csv",
     )
 
     st.subheader("Dataset Summary")
-
-    st.write("Rows:", filtered_df.shape[0])
-    st.write("Columns:", filtered_df.shape[1])
-
     st.dataframe(
         filtered_df.describe(include="all").T,
-        use_container_width=True
+        use_container_width=True,
     )
 
-# ==========================================
-# FOOTER
-# ==========================================
-
 st.divider()
-
-st.markdown(
-    """
-    <div style="text-align:center; color:gray;">
-        Pakistan E-Commerce Analytics Dashboard |
-        Built with Python, Pandas, Plotly & Streamlit
-    </div>
-    """,
-    unsafe_allow_html=True
-)
+st.caption("Built with Streamlit, Pandas, NumPy, and Plotly.")
